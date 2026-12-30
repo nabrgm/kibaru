@@ -1,0 +1,18 @@
+services:
+  kibaru:
+    build: .
+    ports:
+      - "8000:8080"
+    volumes:
+      - ./data:/app/data
+    environment:
+      - PORT=8080
+      - HOSTED_MODE=0
+      - ORTM_SQLITE_PATH=/app/data/ortm_archive.sqlite
+      - ORTM_GZIP_PATH=/app/data/ortm_archive.sqlite.gz
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - ORTM_DATA_BASE_URL=${ORTM_DATA_BASE_URL:-https://saama-ortm-search-163817033744.us-central1.run.app}
+    command: >
+      sh -c "if [ ! -f /app/data/ortm_archive.sqlite ]; then python scripts/update_db.py; fi
+      && uvicorn backend.app:app --host 0.0.0.0 --port 8080"
+    restart: unless-stopped
