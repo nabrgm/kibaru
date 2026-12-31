@@ -355,9 +355,13 @@ def api_chat(body: ChatBody, request: Request):
     chunks: list[str] = []
     model_used = ""
     elapsed_ms = 0.0
+    total_found = 0
+    explorer_query = ""
     for evt in engine.stream_chat(msg_dicts, series=(body.series or "").strip(), limit=lim):
         if evt.get("type") == "sources":
             citations = evt.get("citations") or []
+            total_found = int(evt.get("total") or len(citations))
+            explorer_query = str(evt.get("explorer_query") or evt.get("query") or "")
         elif evt.get("type") == "delta":
             chunks.append(evt.get("text") or "")
         elif evt.get("type") == "done":
@@ -366,6 +370,8 @@ def api_chat(body: ChatBody, request: Request):
     return {
         "answer": "".join(chunks).strip(),
         "citations": citations,
+        "total": total_found,
+        "explorer_query": explorer_query,
         "model": model_used,
         "elapsed_ms": elapsed_ms,
     }

@@ -505,6 +505,13 @@
     }
 
     /* Horizontal Source Video Cards Strip */
+    .sources-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
     .sources-label {
       font-size: 0.74rem;
       font-weight: 600;
@@ -513,6 +520,23 @@
       display: flex;
       align-items: center;
       gap: 6px;
+    }
+    .explore-all-btn {
+      font-size: 0.74rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid transparent;
+      border-radius: 999px;
+      padding: 4px 10px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .explore-all-btn:hover {
+      border-color: var(--accent);
     }
 
     .sources-strip {
@@ -1440,10 +1464,19 @@
 
               if (evt.type === 'sources') {
                 citations = evt.citations || [];
+                const totalFound = Number(evt.total || citations.length || 0);
+                const cleanQ = (evt.explorer_query || evt.query || text || '').trim();
+                srcWrap.dataset.cleanq = cleanQ;
                 statusEl.style.display = 'none';
                 if (citations.length) {
+                  const showAllBtn = totalFound > citations.length
+                    ? `<button type="button" class="explore-all-btn" data-eq="${esc(cleanQ)}">Tout voir (${fmtNum(totalFound)}) dans Explorer &rarr;</button>`
+                    : '';
                   srcWrap.innerHTML = `
-                    <div class="sources-label">${citations.length} extrait${citations.length > 1 ? 's' : ''} vidéo ORTM${evt.semantic_used ? ' · recherche hybride' : ''}</div>
+                    <div class="sources-head">
+                      <div class="sources-label">${citations.length} extrait${citations.length > 1 ? 's' : ''} vidéo ORTM${totalFound > citations.length ? ` sur ${fmtNum(totalFound)}` : ''}${evt.semantic_used ? ' · recherche hybride' : ''}</div>
+                      ${showAllBtn}
+                    </div>
                     <div class="sources-strip">
                       ${citations.map(c => `
                         <button type="button" class="src-card" data-cid="${esc(c.id)}" data-csec="${c.match_sec}">
@@ -1458,14 +1491,24 @@
                           </div>
                         </button>`).join('')}
                     </div>`;
-                  bindCitationClicks(srcWrap, text);
+                  bindCitationClicks(srcWrap, cleanQ);
+                  const allBtn = srcWrap.querySelector('.explore-all-btn');
+                  if (allBtn) {
+                    allBtn.addEventListener('click', () => {
+                      const eq = allBtn.getAttribute('data-eq') || cleanQ;
+                      el.expInput.value = eq;
+                      state.expQ = eq;
+                      setMode('explore');
+                      runExploreSearch(false);
+                    });
+                  }
                 }
                 proseEl.innerHTML = `<span class="stream-cursor"></span>`;
                 el.chatScroll.scrollTop = el.chatScroll.scrollHeight;
               } else if (evt.type === 'delta') {
                 accText += evt.text || '';
                 proseEl.innerHTML = renderMarkdownSafe(accText, citations, true);
-                bindCitationClicks(proseEl, text);
+                bindCitationClicks(proseEl, srcWrap.dataset.cleanq || text);
                 el.chatScroll.scrollTop = el.chatScroll.scrollHeight;
               } else if (evt.type === 'error') {
                 accText += `\n\n*Erreur : ${evt.message || 'indisponible'}*`;
@@ -1478,7 +1521,7 @@
 
           statusEl.style.display = 'none';
           proseEl.innerHTML = renderMarkdownSafe(accText, citations, false);
-          bindCitationClicks(proseEl, text);
+          bindCitationClicks(proseEl, srcWrap.dataset.cleanq || text);
           state.messages.push({ role: 'assistant', content: accText });
 
           actEl.innerHTML = `

@@ -47,14 +47,26 @@ _FR_STOPWORDS = {
     "sans", "chez", "vers", "entre", "ne", "pas", "plus", "ete", "avoir", "etre",
     "fait", "ont", "combien", "comment", "pourquoi", "quand", "ou", "mali",
     "malien", "malienne", "tous", "toutes", "tout", "selon", "sur", "ortm", "ortm1",
-    "jt", "tv", "journal", "televise", "edition", "reportage", "sujet", "dit",
-    "parle", "parler", "parlant", "fois", "the", "was", "when", "last", "time",
-    "about", "said", "what", "who", "did", "has", "have", "from", "with", "that",
-    "this", "for", "and", "in", "on", "of", "to", "is", "are", "been", "being",
-    "dernier", "derniers", "derniere", "dernieres", "recent", "recente", "recents",
-    "recentes", "latest", "newest", "actuel", "actuelle", "aujourdhui", "nouvelles",
-    "estce", "cest", "qu", "l", "n", "s", "c", "j", "m", "t", "y",
+    "jt", "tv", "journal", "televise", "edition", "editions", "reportage", "reportages",
+    "extrait", "extraits", "video", "videos", "emission", "emissions", "sujet", "sujets",
+    "quelqu", "quelqun", "quelquun", "personne", "gens", "mot", "mots", "phrase",
+    "expression", "expressions", "trouve", "trouver", "cherche", "chercher", "montre",
+    "liste", "donne", "connais", "connaissez", "sais", "savez", "dis", "dit", "dire",
+    "prononce", "prononcer", "parle", "parler", "parlant", "fois", "the", "was", "when",
+    "last", "time", "about", "said", "say", "says", "saying", "find", "all", "where",
+    "someone", "anyone", "show", "give", "clips", "clip", "what", "who", "did", "has",
+    "have", "from", "with", "that", "this", "for", "and", "in", "on", "of", "to", "is",
+    "are", "been", "being", "dernier", "derniers", "derniere", "dernieres", "recent",
+    "recente", "recents", "recentes", "latest", "newest", "actuel", "actuelle",
+    "aujourdhui", "nouvelles", "estce", "cest", "qu", "l", "n", "s", "c", "j", "m", "t", "y",
 }
+
+_JINGLE_FILTER_SQL = (
+    " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%générique%'"
+    " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%generique%'"
+    " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%fin du journal%'"
+    " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%sommaire de l%édition%'"
+)
 
 _RECENCY_RE = re.compile(
     r"\b(dernier|derniers|derni[èe]re|derni[èe]res|plus\s+r[ée]cents?|r[ée]cents?|r[ée]centes?|"
@@ -74,6 +86,10 @@ _CONVERSATIONAL_PREFIX_RE = re.compile(
     r"montre[-\s]?moi|trouve[-\s]?moi|cherche[-\s]?moi|dis[-\s]?moi|"
     r"talked\s+about|spoke\s+about|mentioned"
     r")\b"
+)
+
+_SPOKEN_QUOTE_RE = re.compile(
+    r"(?i)\b(?:a\s+dit|ont\s+dit|dit|prononc[ée]|said|says|saying)\s+[:«\"“']?\s*([A-Za-zÀ-ÿ0-9'’\-]+(?:\s+[A-Za-zÀ-ÿ0-9'’\-]+){1,4})\s*[»\"”'?.!]*$"
 )
 
 _SYNTHESIS_HINT_RE = re.compile(
@@ -510,6 +526,16 @@ class ORTMSearchEngine:
         quotes = [m.group(1).strip() for m in _QUOTE_RE.finditer(q) if m.group(1).strip()]
         q_no_quotes = _QUOTE_RE.sub(" ", q)
 
+        # Auto-extract implicit spoken quote phrases like "a dit je répète" / "said je repete"
+        if not quotes:
+            sm = _SPOKEN_QUOTE_RE.search(q_no_quotes)
+            if sm:
+                cand_phrase = sm.group(1).strip()
+                first_w = fold_ascii(cand_phrase.split()[0]) if cand_phrase.split() else ""
+                if len(cand_phrase) >= 4 and first_w not in {"que", "qu", "de", "du", "des", "sur", "about", "that"}:
+                    quotes.append(cand_phrase)
+                    q_no_quotes = q_no_quotes[: sm.start()].strip()
+
         wants_recency = bool(_RECENCY_RE.search(q))
         is_synthesis_like = bool(_SYNTHESIS_HINT_RE.search(q))
 
@@ -708,21 +734,46 @@ class ORTMSearchEngine:
             u0 = utterances[0]
             return u0["start_sec"], u0["end_sec"], u0["text"][:260]
 
-        folded_terms = [fold_ascii(t) for t in highlight_terms if len(t) >= 3]
+        folded_terms = [fold_ascii(t) for t in highlight_terms if len(t.strip()) >= 3]
+        norm_phrases = [
+            re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", ft)).strip()
+            for ft in folded_terms
+            if " " in ft
+        ]
+        norm_phrases = [p for p in norm_phrases if " " in p]
+
         best_idx = 0
         best_score = -1.0
+        matched_phrase = ""
         for i, u in enumerate(utterances):
             tf = fold_ascii(u["text"])
+            tf_norm = re.sub(r"\s+", " ", re.sub(r"[^\w\s]", " ", tf)).strip()
             score = 0.0
+            hit_p = ""
+            for np in norm_phrases:
+                if np in tf_norm:
+                    score += 15.0
+                    if not hit_p:
+                        hit_p = np
+                elif i + 1 < len(utterances):
+                    pair_norm = re.sub(
+                        r"\s+",
+                        " ",
+                        re.sub(r"[^\w\s]", " ", fold_ascii(u["text"] + " " + utterances[i + 1]["text"])),
+                    ).strip()
+                    if np in pair_norm:
+                        score += 8.0
+                        if not hit_p:
+                            hit_p = np
             for ft in folded_terms:
-                if " " in ft:
-                    if ft in tf:
-                        score += 6.0
-                elif ft in tf:
+                if " " not in ft and ft in tf:
                     score += 2.0 + (0.6 if re.search(rf"\b{re.escape(ft)}", tf) else 0.0)
+                    if not hit_p:
+                        hit_p = ft
             if score > best_score:
                 best_score = score
                 best_idx = i
+                matched_phrase = hit_p
 
         if best_score <= 0:
             # Check summary first, fall back to opening utterance
@@ -732,11 +783,26 @@ class ORTMSearchEngine:
             return u0["start_sec"], u0["end_sec"], u0["text"][:260]
 
         u = utterances[best_idx]
-        # Stitch one neighbor utterance if current line is short for readability
+        u_fold = fold_ascii(u["text"])
+        hit_pos = u_fold.find(matched_phrase) if matched_phrase else -1
+        if hit_pos < 0 and matched_phrase and " " in matched_phrase:
+            hit_pos = u_fold.find(matched_phrase.split()[0])
+
+        # Stitch neighbor utterance if current line is short OR match sits near the end of the line
         snippet_parts = [u["text"]]
-        if len(u["text"]) < 140 and best_idx + 1 < len(utterances):
+        near_end = hit_pos >= 0 and (len(u["text"]) - hit_pos) < 55
+        if (len(u["text"]) < 140 or near_end) and best_idx + 1 < len(utterances):
             snippet_parts.append(utterances[best_idx + 1]["text"])
         snippet = " ".join(snippet_parts).strip()
+
+        # Center window around matched phrase when it appears deep into a long utterance
+        if hit_pos > 85 and len(snippet) > 155:
+            win_start = max(0, hit_pos - 45)
+            sp = snippet.find(" ", win_start)
+            if sp != -1 and sp < hit_pos:
+                win_start = sp + 1
+            snippet = "…" + snippet[win_start:].lstrip()
+
         if len(snippet) > 300:
             snippet = snippet[:297].rstrip() + "…"
         return u["start_sec"], u["end_sec"], snippet
@@ -795,6 +861,7 @@ class ORTMSearchEngine:
         sort: str = "auto",
         limit: int = 20,
         offset: int = 0,
+        exact_only: bool = False,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         limit = max(1, min(60, int(limit)))
@@ -823,13 +890,18 @@ class ORTMSearchEngine:
             where_params.append(effective_to)
         filter_sql = (" AND " + " AND ".join(where_clauses)) if where_clauses else ""
 
+        q_fold_raw = fold_ascii(q)
+        skip_jingles = (
+            ""
+            if any(w in q_fold_raw for w in ("generique", "sommaire", "fin du journal"))
+            else _JINGLE_FILTER_SQL
+        )
+
         # Empty query → return latest real news broadcasts feed (skip generic jingles/credits)
         if not parsed["fts_strict"]:
             browse_skip = (
-                " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%générique%'"
-                " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%generique%'"
-                " AND LOWER(COALESCE(s.title,'')) NOT LIKE '%fin du journal%'"
-                " AND LENGTH(TRIM(COALESCE(s.summary, s.transcript, ''))) >= 30"
+                _JINGLE_FILTER_SQL
+                + " AND LENGTH(TRIM(COALESCE(s.summary, s.transcript, ''))) >= 30"
             )
             total = int(
                 con.execute(
@@ -864,8 +936,9 @@ class ORTMSearchEngine:
 
         auto_recency = sort == "auto" and parsed["wants_recency"]
         effective_sort = "recent" if (sort == "recent" or auto_recency) else "relevance"
+        is_exact_mode = bool(exact_only or parsed["quotes"])
 
-        # 1. FTS5 candidates (strict AND first; broaden to OR if too few results)
+        # 1. FTS5 candidates (strict AND first; only broaden to OR when strict returns 0 hits)
         # bm25 column order: id, title, summary, transcript, topics_json, places_json, people_json, chyrons_json
         bm25_weights = "bm25(ortm_fts, 0.0, 8.0, 4.0, 1.5, 2.0, 3.0, 4.5, 3.5)"
         pool_limit = max(180, offset + limit + 60)
@@ -884,7 +957,7 @@ class ORTMSearchEngine:
                     SELECT s.*, {bm25_weights} AS rank
                     FROM ortm_fts
                     JOIN ortm_stories s ON s.rowid = ortm_fts.rowid
-                    WHERE ortm_fts MATCH ? {filter_sql}
+                    WHERE ortm_fts MATCH ? {filter_sql} {skip_jingles}
                     ORDER BY {order}
                     LIMIT ?
                     """,
@@ -895,37 +968,38 @@ class ORTMSearchEngine:
                 return []
 
         fts_rows = run_fts(parsed["fts_strict"])
+        strict_ids = {r["id"] for r in fts_rows}
         broadened = False
-        if len(fts_rows) < 5 and parsed["fts_broad"]:
+        if len(fts_rows) == 0 and not is_exact_mode and parsed["fts_broad"]:
             broad_rows = run_fts(parsed["fts_broad"])
-            if len(broad_rows) > len(fts_rows):
-                seen_ids = {r["id"] for r in fts_rows}
-                for br in broad_rows:
-                    if br["id"] not in seen_ids:
-                        fts_rows.append(br)
-                        seen_ids.add(br["id"])
+            if broad_rows:
+                fts_rows = broad_rows
                 broadened = True
 
-        # 2. Phonetic entity ledger boost/recall
-        ledger_rids = self._entity_ledger_rowids(con, parsed["terms"], limit=100)
+        # 2. Phonetic entity ledger boost/recall (skip padding when exact quote already matched)
         ledger_rows_map: dict[str, sqlite3.Row] = {}
-        if ledger_rids:
-            ph = ",".join("?" for _ in ledger_rids)
-            for r in con.execute(
-                f"SELECT s.* FROM ortm_stories s WHERE s.rowid IN ({ph}) {filter_sql}",
-                (*ledger_rids, *where_params),
-            ).fetchall():
-                ledger_rows_map[r["id"]] = r
+        if not (is_exact_mode and strict_ids):
+            ledger_rids = self._entity_ledger_rowids(con, parsed["terms"], limit=100)
+            if ledger_rids:
+                ph = ",".join("?" for _ in ledger_rids)
+                for r in con.execute(
+                    f"SELECT s.* FROM ortm_stories s WHERE s.rowid IN ({ph}) {filter_sql} {skip_jingles}",
+                    (*ledger_rids, *where_params),
+                ).fetchall():
+                    ledger_rows_map[r["id"]] = r
 
-        # 3. Optional hybrid semantic vector boost (only when GEMINI_API_KEY is configured)
+        # 3. Optional hybrid semantic vector boost (skip on exact-quote queries or rare multi-term strict hits)
         semantic_used = False
         vec_hits: list[tuple[str, float]] = []
-        if self.semantic_enabled and len(parsed["terms"]) >= 1:
-            vec_hits = self._vector_candidates(q, top_k=80)
+        rare_strict_multi = bool(strict_ids and len(strict_ids) <= 10 and len(parsed["terms"]) >= 2)
+        skip_vectors = bool((is_exact_mode and strict_ids) or rare_strict_multi)
+        if not skip_vectors and self.semantic_enabled and (len(parsed["terms"]) >= 1 or parsed["quotes"]):
+            raw_vec_hits = self._vector_candidates(q, top_k=80)
+            vec_hits = [(sid, cos) for sid, cos in raw_vec_hits if cos >= 0.25]
             if vec_hits:
                 semantic_used = True
 
-        # 4. Reciprocal Rank Fusion
+        # 4. Reciprocal Rank Fusion (with strict-tier priority so exact AND hits rank above extras)
         rrf_scores: dict[str, float] = {}
         row_map: dict[str, sqlite3.Row] = {}
         src_map: dict[str, str] = {}
@@ -934,9 +1008,14 @@ class ORTMSearchEngine:
             sid = r["id"]
             row_map[sid] = r
             src_map[sid] = "fts"
-            rrf_scores[sid] = rrf_scores.get(sid, 0.0) + 1.0 / (40.0 + rank_i)
+            strict_bonus = 0.35 if sid in strict_ids else 0.0
+            rrf_scores[sid] = rrf_scores.get(sid, 0.0) + strict_bonus + 1.0 / (40.0 + rank_i)
 
         for rank_i, (sid, r) in enumerate(ledger_rows_map.items()):
+            # When strict AND matched a multi-word proper name (e.g. Bougouzanga Coulibaly),
+            # only boost matching rows rather than flooding with single-surname extras
+            if strict_ids and len(parsed["terms"]) >= 2 and sid not in strict_ids:
+                continue
             row_map.setdefault(sid, r)
             src_map[sid] = "fts+entity" if sid in src_map else "entity"
             rrf_scores[sid] = rrf_scores.get(sid, 0.0) + 0.55 / (50.0 + rank_i)
@@ -946,7 +1025,7 @@ class ORTMSearchEngine:
             if missing_ids:
                 ph = ",".join("?" for _ in missing_ids)
                 for r in con.execute(
-                    f"SELECT s.* FROM ortm_stories s WHERE s.id IN ({ph}) {filter_sql}",
+                    f"SELECT s.* FROM ortm_stories s WHERE s.id IN ({ph}) {filter_sql} {skip_jingles}",
                     (*missing_ids, *where_params),
                 ).fetchall():
                     row_map[r["id"]] = r
@@ -979,7 +1058,7 @@ class ORTMSearchEngine:
             try:
                 exact_cnt = int(
                     con.execute(
-                        f"SELECT COUNT(*) FROM ortm_fts JOIN ortm_stories s ON s.rowid = ortm_fts.rowid WHERE ortm_fts MATCH ? {filter_sql}",
+                        f"SELECT COUNT(*) FROM ortm_fts JOIN ortm_stories s ON s.rowid = ortm_fts.rowid WHERE ortm_fts MATCH ? {filter_sql} {skip_jingles}",
                         (parsed["fts_strict"], *where_params),
                     ).fetchone()[0]
                 )
@@ -1020,19 +1099,25 @@ class ORTMSearchEngine:
             return None
         parsed = self.parse_query(q) if q.strip() else {"highlight_terms": []}
         hl_terms = parsed["highlight_terms"]
-        folded_hl = [fold_ascii(t) for t in hl_terms if len(t) >= 3]
+        folded_hl = [fold_ascii(t) for t in hl_terms if len(t.strip()) >= 3]
 
         start_sec = int(row["start_sec"] or 0)
         end_sec = int(row["end_sec"] or start_sec)
         utterances = _parse_utterances(row["transcript"] or "", start_sec)
         best_match_sec = start_sec
-        best_score = 0
+        best_score = 0.0
         for u in utterances:
             tf = fold_ascii(u["text"])
-            hits = sum(1 for ft in folded_hl if ft in tf)
-            u["matched"] = hits > 0
-            if hits > best_score:
-                best_score = hits
+            sc = 0.0
+            for ft in folded_hl:
+                if " " in ft:
+                    if ft in tf:
+                        sc += 10.0
+                elif ft in tf:
+                    sc += 1.0
+            u["matched"] = sc > 0
+            if sc > best_score:
+                best_score = sc
                 best_match_sec = u["start_sec"]
 
         # Related stories from same broadcast
@@ -1215,12 +1300,11 @@ class ORTMSearchEngine:
                 if row and row["transcript"]:
                     utts = _parse_utterances(row["transcript"], it.get("start_sec", 0))
                     if utts:
-                        # Score utterances by match terms; keep best window around top hit
                         best_i = 0
-                        best_sc = -1
+                        best_sc = -1.0
                         for ui, u in enumerate(utts):
                             uf = fold_ascii(u["text"])
-                            sc = sum(1 for hf in hl_folds if hf in uf)
+                            sc = sum((15.0 if " " in hf else 2.0) for hf in hl_folds if hf in uf)
                             if sc > best_sc:
                                 best_sc = sc
                                 best_i = ui
@@ -1248,6 +1332,7 @@ class ORTMSearchEngine:
 
         return {
             "query": effective_q,
+            "explorer_query": effective_q,
             "citations": citations,
             "context_text": "\n\n".join(context_lines),
             "search_meta": {
@@ -1255,6 +1340,381 @@ class ORTMSearchEngine:
                 "semantic_used": bool(search_res.get("semantic_used")),
                 "auto_recency": bool(search_res.get("auto_recency")),
                 "elapsed_ms": search_res.get("elapsed_ms", 0),
+            },
+        }
+
+    def _get_full_transcript_text(self, story_id: str, max_chars: int = 5000) -> dict[str, Any]:
+        """Fetch full timestamped transcript lines for a single story (used by tool calling)."""
+        con = self._conn()
+        row = con.execute(
+            "SELECT id, title, date, series, start_sec, summary, transcript FROM ortm_stories WHERE id = ?",
+            (story_id,),
+        ).fetchone()
+        if row is None:
+            return {"error": "story_not_found", "story_id": story_id}
+        utts = _parse_utterances(row["transcript"] or "", int(row["start_sec"] or 0))
+        lines: list[str] = []
+        tot = 0
+        for u in utts:
+            line = f"[{u['timecode']}] {u['text']}"
+            if tot + len(line) > max_chars and lines:
+                break
+            lines.append(line)
+            tot += len(line) + 1
+        return {
+            "story_id": row["id"],
+            "title": row["title"] or "",
+            "date": row["date"] or "",
+            "summary": row["summary"] or "",
+            "transcript": "\n".join(lines) if lines else (row["summary"] or ""),
+        }
+
+    def _agentic_retrieve_for_chat(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        series: str = "",
+        limit: int = 8,
+    ) -> dict[str, Any]:
+        """Native Gemini tool-calling retrieval (max 2 rounds, parallel search + retry + transcript zoom)."""
+        from google import genai
+        from google.genai import types as gtypes
+
+        t0 = time.perf_counter()
+        if self._genai_client is None:
+            self._genai_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+
+        limit = max(3, min(12, int(limit)))
+        ui_series = series.strip()
+
+        tools = [
+            gtypes.Tool(
+                function_declarations=[
+                    gtypes.FunctionDeclaration(
+                        name="search_archive",
+                        description=(
+                            "Search the ORTM Mali TV archive (65,615 broadcast reports, 2020-2026, mostly French). "
+                            "Fix user typos (e.g. 'repette' -> 'répète'), translate English queries into clean French "
+                            "search keywords, and strip conversational filler ('toutes les videos ou quelqu'un a dit'). "
+                            "Use exact_phrase ONLY when the user asks for a literal spoken phrase/quote (e.g. 'je répète'). "
+                            "Leave series empty unless the user explicitly requested one specific show."
+                        ),
+                        parameters=gtypes.Schema(
+                            type=gtypes.Type.OBJECT,
+                            properties={
+                                "query": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    description="Clean French keywords (typos fixed, no filler words).",
+                                ),
+                                "exact_phrase": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    description="Optional literal spoken phrase to match in transcripts (e.g. 'je répète').",
+                                ),
+                                "date_from": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    description="Optional YYYY-MM-DD lower date bound.",
+                                ),
+                                "date_to": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    description="Optional YYYY-MM-DD upper date bound.",
+                                ),
+                                "series": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    description="Optional show filter (jt_20h, jt_13h, conseil_ministres, fama, aes_actu). Leave empty by default.",
+                                ),
+                                "sort": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    enum=["auto", "relevance", "recent"],
+                                    description="Use 'recent' when the user asks for latest/last news.",
+                                ),
+                            },
+                        ),
+                    ),
+                    gtypes.FunctionDeclaration(
+                        name="get_full_transcript",
+                        description=(
+                            "Fetch the full timestamped transcript of a specific story_id returned by search_archive. "
+                            "Use only when the user asks for exact wording or full details of a specific speech/clip."
+                        ),
+                        parameters=gtypes.Schema(
+                            type=gtypes.Type.OBJECT,
+                            properties={
+                                "story_id": gtypes.Schema(
+                                    type=gtypes.Type.STRING,
+                                    description="The exact story id from search_archive results.",
+                                ),
+                            },
+                            required=["story_id"],
+                        ),
+                    ),
+                ]
+            )
+        ]
+
+        planner_sys = (
+            "Tu es le planificateur de recherche de Kibaru (archives vidéo ORTM du Mali, 2020-2026). "
+            "Appelle `search_archive` avec des requêtes françaises propres et corrigées (corrige les fautes comme "
+            "'repette' -> 'répète', traduis une question anglaise en mots-clés français, retire les mots inutiles "
+            "comme 'toutes les vidéos où quelqu'un a dit'). "
+            "Si l'utilisateur cherche une expression parlée précise, mets-la dans `exact_phrase` (ex. 'je répète'). "
+            "Laisse `series` VIDE par défaut (même pour le Conseil des ministres, car le JT 20h le couvre aussi), "
+            "sauf si l'utilisateur demande explicitement une émission précise (ex. 'uniquement au JT 20h'). "
+            "Pour une comparaison ou deux sujets/années, tu peux appeler `search_archive` 2 fois en parallèle. "
+            "Si un appel renvoie 0 résultat, réessaie UNE fois avec une requête plus large ou une orthographe alternative. "
+            "Dès que tu as des extraits pertinents (et l'éventuelle transcription complète si demandée), n'appelle plus d'outil."
+        )
+
+        trimmed = [
+            {"role": str(m.get("role") or "user"), "content": str(m.get("content") or "").strip()}
+            for m in messages[-4:]
+            if str(m.get("content") or "").strip()
+        ]
+        if not trimmed:
+            return {"query": "", "explorer_query": "", "citations": [], "context_text": "", "search_meta": {}}
+
+        contents: list[Any] = [
+            gtypes.Content(
+                role=("model" if m["role"] == "assistant" else "user"),
+                parts=[gtypes.Part(text=m["content"])],
+            )
+            for m in trimmed
+        ]
+
+        collected_items: list[dict[str, Any]] = []
+        seen_story_ids: set[str] = set()
+        full_transcripts: dict[str, str] = {}
+        hl_folds: list[str] = []
+        best_total = 0
+        semantic_used_any = False
+        auto_recency_any = False
+        explorer_query = ""
+        search_queries_used: list[str] = []
+
+        for round_idx in range(2):
+            resp = self._genai_client.models.generate_content(
+                model=SYNTHESIS_MODEL,
+                contents=contents,
+                config=gtypes.GenerateContentConfig(
+                    system_instruction=planner_sys,
+                    tools=tools,
+                    temperature=0.1,
+                    automatic_function_calling=gtypes.AutomaticFunctionCallingConfig(disable=True),
+                ),
+            )
+            cand = resp.candidates[0] if getattr(resp, "candidates", None) else None
+            cand_content = getattr(cand, "content", None) if cand else None
+            parts = list(getattr(cand_content, "parts", None) or [])
+            fcalls = [p.function_call for p in parts if getattr(p, "function_call", None)]
+            if not fcalls:
+                break
+
+            contents.append(cand_content)
+            fn_resp_parts: list[Any] = []
+            round_got_hits = False
+
+            for fc in fcalls[:3]:
+                fname = str(getattr(fc, "name", "") or "")
+                fargs = dict(getattr(fc, "args", None) or {})
+
+                if fname == "search_archive":
+                    raw_q = str(fargs.get("query") or "").strip()
+                    exact_p = str(fargs.get("exact_phrase") or "").strip().strip('"').strip("«»“”").strip()
+                    eff_series = ui_series or str(fargs.get("series") or "").strip()
+                    eff_from = str(fargs.get("date_from") or "").strip()
+                    eff_to = str(fargs.get("date_to") or "").strip()
+                    eff_sort = str(fargs.get("sort") or "auto").strip()
+
+                    if exact_p:
+                        ep_words = set(re.findall(r"[a-z0-9]+", fold_ascii(exact_p)))
+                        extra_tokens = [
+                            w
+                            for w in re.findall(r"[^\s\"«»“”]+", raw_q)
+                            if fold_ascii(w).strip(".,;:!?()[]") not in ep_words
+                            and fold_ascii(w).strip(".,;:!?()[]") not in _FR_STOPWORDS
+                            and len(fold_ascii(w).strip(".,;:!?()[]")) >= 2
+                        ]
+                        q_built = f'{" ".join(extra_tokens)} "{exact_p}"' if extra_tokens else f'"{exact_p}"'
+                    else:
+                        q_built = raw_q
+
+                    if not q_built:
+                        q_built = trimmed[-1]["content"]
+
+                    sres = self.search(
+                        q_built,
+                        series=eff_series,
+                        date_from=eff_from,
+                        date_to=eff_to,
+                        sort=eff_sort,
+                        limit=max(limit * 3, 24),
+                        exact_only=bool(exact_p),
+                    )
+                    # If entity + exact_phrase was too narrow, fall back to exact_phrase alone
+                    if exact_p and not (sres.get("results") or []) and q_built != f'"{exact_p}"':
+                        q_built = f'"{exact_p}"'
+                        sres = self.search(
+                            q_built,
+                            series=eff_series,
+                            date_from=eff_from,
+                            date_to=eff_to,
+                            sort=eff_sort,
+                            limit=max(limit * 3, 24),
+                            exact_only=True,
+                        )
+                    hits = sres.get("results") or []
+                    search_queries_used.append(q_built)
+                    if not explorer_query or (hits and best_total == 0):
+                        explorer_query = q_built
+                    if int(sres.get("total") or 0) > best_total:
+                        best_total = int(sres.get("total") or 0)
+                        if hits:
+                            explorer_query = q_built
+                    semantic_used_any = semantic_used_any or bool(sres.get("semantic_used"))
+                    auto_recency_any = auto_recency_any or bool(sres.get("auto_recency"))
+
+                    for ht in sres.get("highlight_terms") or []:
+                        hf = fold_ascii(ht).strip()
+                        if len(hf) >= 3 and hf not in hl_folds:
+                            hl_folds.append(hf)
+                    if exact_p:
+                        epf = fold_ascii(exact_p).strip()
+                        if len(epf) >= 3 and epf not in hl_folds:
+                            hl_folds.insert(0, epf)
+
+                    if hits:
+                        round_got_hits = True
+                        for it in hits:
+                            sid = str(it.get("id") or "")
+                            if sid and sid not in seen_story_ids:
+                                seen_story_ids.add(sid)
+                                collected_items.append(it)
+
+                    fn_resp_parts.append(
+                        gtypes.Part.from_function_response(
+                            name=fname,
+                            response={
+                                "query_executed": q_built,
+                                "total_matches": int(sres.get("total") or 0),
+                                "results": [
+                                    {
+                                        "id": h["id"],
+                                        "date": h["date"],
+                                        "series": h["series_label"],
+                                        "title": h["title"],
+                                        "timecode": h["match_timecode"],
+                                        "snippet": (h.get("snippet") or "")[:200],
+                                    }
+                                    for h in hits[:6]
+                                ],
+                            },
+                        )
+                    )
+                elif fname == "get_full_transcript":
+                    sid = str(fargs.get("story_id") or "").strip()
+                    tx_res = self._get_full_transcript_text(sid)
+                    if "transcript" in tx_res:
+                        full_transcripts[sid] = tx_res["transcript"]
+                    fn_resp_parts.append(gtypes.Part.from_function_response(name=fname, response=tx_res))
+
+            contents.append(gtypes.Content(role="user", parts=fn_resp_parts))
+            # Fast-path: if round 1 found solid results and user isn't asking for full-speech verbatim zoom,
+            # go straight to streaming synthesis so latency stays crisp (~500ms)!
+            wants_zoom = bool(
+                re.search(
+                    r"(?i)\b(int[ée]gralit[ée]|mot\s+[àa]\s+mot|transcription\s+compl[èe]te|tout\s+le\s+discours|full\s+transcript|exact\s+wording)\b",
+                    trimmed[-1]["content"],
+                )
+            )
+            if round_idx == 0 and round_got_hits and not wants_zoom:
+                break
+
+        if not collected_items:
+            return self.retrieve_for_chat(messages, series=series, limit=limit)
+
+        # Deduplicate to max 2 stories per broadcast video_id for rich cross-date coverage
+        selected: list[dict[str, Any]] = []
+        vid_counts: dict[str, int] = {}
+        for it in collected_items:
+            vid = str(it.get("video_id") or "")
+            if vid_counts.get(vid, 0) >= 2:
+                continue
+            vid_counts[vid] = vid_counts.get(vid, 0) + 1
+            selected.append(it)
+            if len(selected) >= limit:
+                break
+
+        con = self._conn()
+        citations: list[dict[str, Any]] = []
+        context_lines: list[str] = []
+        for idx, it in enumerate(selected, start=1):
+            citations.append({
+                "n": idx,
+                "id": it["id"],
+                "video_id": it["video_id"],
+                "title": it["title"],
+                "date": it["date"],
+                "series": it["series"],
+                "series_label": it["series_label"],
+                "match_sec": it["match_sec"],
+                "timecode": it["match_timecode"],
+                "thumbnail_url": it["thumbnail_url"],
+                "watch_url": it["watch_url"],
+                "snippet": it["snippet"],
+            })
+
+            if it["id"] in full_transcripts:
+                tx_excerpt = full_transcripts[it["id"]]
+            else:
+                tx_excerpt = it.get("snippet") or ""
+                try:
+                    row = con.execute(
+                        "SELECT transcript FROM ortm_stories WHERE id = ?", (it["id"],)
+                    ).fetchone()
+                    if row and row["transcript"]:
+                        utts = _parse_utterances(row["transcript"], it.get("start_sec", 0))
+                        if utts:
+                            best_i = 0
+                            best_sc = -1.0
+                            for ui, u in enumerate(utts):
+                                uf = fold_ascii(u["text"])
+                                sc = sum((15.0 if " " in hf else 2.0) for hf in hl_folds if hf in uf)
+                                if sc > best_sc:
+                                    best_sc = sc
+                                    best_i = ui
+                            win_start = max(0, best_i - 1)
+                            picked: list[str] = []
+                            tot_len = 0
+                            for u in utts[win_start : win_start + 8]:
+                                line = f"[{u['timecode']}] {u['text']}"
+                                if tot_len + len(line) > 700 and picked:
+                                    break
+                                picked.append(line)
+                                tot_len += len(line) + 1
+                            if picked:
+                                tx_excerpt = "\n".join(picked)
+                except Exception:
+                    pass
+
+            people_str = ", ".join(it.get("people") or [])
+            meta_extra = f" | Personnes: {people_str}" if people_str else ""
+            context_lines.append(
+                f"[{idx}] {it['date'] or 'date inconnue'} — {it['series_label']} — {it['title']} (à {it['match_timecode']}){meta_extra}\n"
+                f"Résumé: {it['summary']}\n"
+                f"Extrait transcription:\n{tx_excerpt}"
+            )
+
+        return {
+            "query": explorer_query or trimmed[-1]["content"],
+            "explorer_query": explorer_query or trimmed[-1]["content"],
+            "citations": citations,
+            "context_text": "\n\n".join(context_lines),
+            "search_meta": {
+                "total": max(best_total, len(citations)),
+                "semantic_used": semantic_used_any,
+                "auto_recency": auto_recency_any,
+                "agentic": True,
+                "queries_used": search_queries_used,
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
             },
         }
 
@@ -1267,15 +1727,26 @@ class ORTMSearchEngine:
     ):
         """Yield structured events: sources -> delta* -> done."""
         t0 = time.perf_counter()
-        ret = self.retrieve_for_chat(messages, series=series, limit=limit)
+        if self.ai_enabled:
+            try:
+                ret = self._agentic_retrieve_for_chat(messages, series=series, limit=limit)
+            except Exception as exc:
+                logger.warning("Agentic retrieval failed (falling back to deterministic): %s", exc)
+                ret = self.retrieve_for_chat(messages, series=series, limit=limit)
+        else:
+            ret = self.retrieve_for_chat(messages, series=series, limit=limit)
+
         citations = ret["citations"]
         meta = ret["search_meta"]
+        total_found = int(meta.get("total", len(citations)) or len(citations))
+        explorer_q = str(ret.get("explorer_query") or ret.get("query") or "")
 
         yield {
             "type": "sources",
             "citations": citations,
             "query": ret["query"],
-            "total": meta.get("total", 0),
+            "explorer_query": explorer_q,
+            "total": total_found,
             "semantic_used": meta.get("semantic_used", False),
             "elapsed_ms": meta.get("elapsed_ms", 0),
         }
@@ -1290,7 +1761,7 @@ class ORTMSearchEngine:
 
         if not self.ai_enabled:
             lines = [
-                "Mode hors-ligne sans clé `GEMINI_API_KEY` : voici les extraits vidéo ORTM les plus pertinents retrouvés directement dans la base locale :\n"
+                f"Mode hors-ligne sans clé `GEMINI_API_KEY` : **{total_found} extraits** trouvés dans la base locale (voici les plus pertinents) :\n"
             ]
             for c in citations[:5]:
                 lines.append(f"- **{c['title']}** ({c['series_label']}, {c['date'] or 'date inconnue'} à {c['timecode']}) [{c['n']}] — {c['snippet'][:180]}")
@@ -1306,11 +1777,14 @@ class ORTMSearchEngine:
             self._genai_client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
         system_instruction = (
-            "Tu es l'assistant conversationnel officiel d'archive de l'ORTM (Office de Radiodiffusion Télévision du Mali). "
-            "Réponds de façon claire, structurée et factuelle en français (ou dans la langue de la question). "
-            "Base UNIQUEMENT tes affirmations sur les extraits vidéo numérotés fournis pour ce tour. "
+            "Tu es Kibaru, l'assistant conversationnel d'archive de l'ORTM (Office de Radiodiffusion Télévision du Mali). "
+            "Réponds STRICTEMENT dans la langue de la dernière question de l'utilisateur (anglais si la question est en anglais, français si elle est en français). "
+            "Sois clair, structuré et factuel. Base UNIQUEMENT tes affirmations sur les extraits vidéo numérotés fournis pour ce tour. "
             "Cite systématiquement tes sources en ligne avec [1], [2], etc. (juste après les faits concernés) et "
-            "précise les dates et émissions lorsque c'est pertinent (ex. « au JT 20h du 8 décembre 2026 »). "
+            "précise les dates et émissions lorsque c'est pertinent. "
+            "Si l'utilisateur demande « toutes les vidéos / all videos / combien » et que le total d'extraits dans l'archive "
+            "dépasse le nombre d'extraits fournis, mentionne naturellement le nombre total exact et renvoie vers le bouton Explorer. "
+            "Sinon, réponds directement à la question sans préambule mécanique sur le nombre d'extraits. "
             "Utilise du Markdown propre (paragraphes courts, listes à puces concises, gras sur les points clés). "
             "N'invente aucun chiffre ni déclaration absents des extraits ; si les extraits ne couvrent pas "
             "complètement la question, dis-le honnêtement."
@@ -1327,8 +1801,13 @@ class ORTMSearchEngine:
             role = "model" if m["role"] == "assistant" else "user"
             text = m["content"]
             if i == len(trimmed) - 1 and role == "user":
+                count_note = (
+                    f"Total dans l'archive pour cette recherche : {total_found} extraits "
+                    f"(les {len(citations)} plus pertinents sont fournis ci-dessous)."
+                )
                 text = (
-                    f"Question de l'utilisateur : {text}\n\n"
+                    f"Question de l'utilisateur : {text}\n"
+                    f"{count_note}\n\n"
                     f"Extraits d'archives ORTM retrouvés pour répondre :\n{ret['context_text']}"
                 )
             contents.append(
