@@ -1,0 +1,40 @@
+{
+ "id": "QQyDFgt_CZQ_story-002",
+ "video_id": "QQyDFgt_CZQ",
+ "title": "Canicule et conditions de travail au Mali",
+ "summary": "Reportage sur les fortes températures dépassant les 40 degrés et la résilience des travailleurs et artisans.",
+ "date": "2025-04-23",
+ "series_label": "JT 19h30",
+ "watch_url": "https://www.youtube.com/watch?v=QQyDFgt_CZQ&t=19s",
+ "people": [
+  "Kadidiatou Traoré",
+  "Amadoun Diallo"
+ ],
+ "chyrons": [],
+ "utterances": [
+  {
+   "start_sec": 91,
+   "end_sec": 97,
+   "speaker": "Voix off (traduction)",
+   "text": "Nous travaillons tous les jours, sauf le dimanche."
+  },
+  {
+   "start_sec": 97,
+   "end_sec": 102,
+   "speaker": "Speaker",
+   "text": "[INTERVIEW EN BAMBARA]"
+  },
+  {
+   "start_sec": 102,
+   "end_sec": 106,
+   "speaker": "Voix off (traduction)",
+   "text": "Je suis briquetier. Ce n'est pas du tout facile pour nous en ce moment,"
+  },
+  {
+   "start_sec": 134,
+   "end_sec": 139,
+   "speaker": "Speaker",
+   "text": "[SOUS-TITRE: Il fait très chaud]"
+  }
+ ]
+}

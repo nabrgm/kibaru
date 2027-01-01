@@ -55,6 +55,12 @@ Sans clé API, Kibaru fonctionne en mode recherche hors ligne avec restitution d
 
 ---
 
+## Serveur MCP (pour les agents IA)
+
+`mcp_server/` permet à un agent IA (Claude, Hermes, Cursor, etc.) de chercher dans les archives et de citer chaque reportage avec sa date et son lien vidéo, sans clé API. Installation : [`mcp_server/README.md`](mcp_server/README.md).
+
+---
+
 ## Mise à jour quotidienne des données
 
 ```bash
@@ -75,6 +81,10 @@ kibaru/
 │   └── gazetteer.json      # Variantes orthographiques maliennes
 ├── frontend/
 │   └── index.html          # Interface web Chat + Explorer (aucun build requis)
+├── mcp_server/
+│   ├── server.py           # Serveur MCP : recherche, lecture, nouveautés (pour agents IA)
+│   ├── relevance.py        # Filtre des résultats hors sujet
+│   └── client.py           # Lecture de l'API publique (stdlib Python)
 ├── scripts/
 │   └── update_db.py        # Téléchargement / mise à jour SHA-256 (stdlib Python)
 ├── data/
